@@ -30,6 +30,12 @@ jobs:
           name: piezo-build
           path: build
 
+      - name: the board v1 firmware the checks built
+        uses: actions/download-artifact@v8
+        with:
+          name: board-v1-build
+          path: build-board-v1
+
       - name: name them after the tag
         id: assets
         run: |
@@ -38,6 +44,7 @@ jobs:
           mkdir -p out
           cp build/firmware.bin "out/firmware-${tag}-piezo.bin"
           cp build/littlefs.bin "out/littlefs-${tag}-piezo.bin"
+          cp build-board-v1/firmware.bin "out/firmware-${tag}-board-v1.bin"
           cd out
           sha256sum ./*.bin > SHA256SUMS.txt
           cat SHA256SUMS.txt
@@ -94,6 +101,7 @@ jobs:
           | File | What |
           | ---- | ---- |
           | \`firmware-${tag}-piezo.bin\` | The firmware. Detection, scoring, web server, diagnostic log |
+          | \`firmware-${tag}-board-v1.bin\` | The same firmware for board v1: piezos on GPIO36/39, half A's buttons off. Flash it with the same \`littlefs\` image |
           | \`littlefs-${tag}-piezo.bin\` | The web UI as a filesystem image |
           | \`SHA256SUMS.txt\` | Checksums |
           EOF

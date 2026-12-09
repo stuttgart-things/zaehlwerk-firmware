@@ -120,6 +120,7 @@ jobs:
         run: |
           pio run -e piezo
           pio run -e piezo-test
+          pio run -e board-v1
           pio run -e piezo -t buildfs
 
       - name: artefacts hold no private credentials
@@ -160,6 +161,7 @@ jobs:
       - name: sizes
         run: |
           ls -l .pio/build/piezo/firmware.bin .pio/build/piezo/littlefs.bin
+          ls -l .pio/build/board-v1/firmware.bin
           pio run -e piezo -t size | grep -E 'Flash|RAM' || true
 
       - uses: actions/upload-artifact@v7
@@ -168,6 +170,16 @@ jobs:
           path: |
             .pio/build/piezo/firmware.bin
             .pio/build/piezo/littlefs.bin
+          if-no-files-found: error
+          retention-days: 14
+
+      # Board v1 apart from piezo: one artefact per board keeps each one's files
+      # at its root, where release.yml expects them. Only the firmware differs;
+      # the web UI is the same image for every board.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: board-v1-build
+          path: .pio/build/board-v1/firmware.bin
           if-no-files-found: error
           retention-days: 14
 
