@@ -55,8 +55,8 @@ button:active{background:#E7ECF0}
 button.warn{border-color:var(--orange);color:#B8541F}
 button:disabled,input:disabled{opacity:.45;cursor:not-allowed}
 button.taster{padding:30px 6px;font-size:22px;touch-action:none;user-select:none;-webkit-user-select:none}
-button.taster.lang{background:#FFF0E8;border-color:var(--orange)}
-button.taster.sehr{background:#FFE0D0;border-color:#B8541F}
+button.taster.undo{background:#FFF6D6;border-color:#C9A227}
+.haelfte{font:700 12px inherit;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:10px 0 4px}
 label{display:block;font-size:12px;color:var(--muted);margin:12px 0 4px}
 input[type=range]{width:100%}
 .val{font:600 12px ui-monospace,monospace;color:var(--ink)}
@@ -104,12 +104,21 @@ border:1px solid var(--line);border-radius:6px;font:13px inherit;background:#fff
 </div>
 
 <div class="card"><h2>Taster</h2>
+  <div class="haelfte">Seite <span id="ta">A</span></div>
   <div class="row">
-    <button class="taster aktion" id="ta" data-s="A">A</button>
-    <button class="taster aktion" id="tbb" data-s="B">B</button>
+    <button class="taster aktion" onclick="druck('A','point')">Punkt für <span id="pfa">B</span></button>
+    <button class="taster aktion undo" onclick="druck('A','undo')">Undo</button>
   </div>
-  <div class="msg" id="tm" style="margin-top:8px">Kurz: Punkt. Lang (<span id="tl">1,0</span> s):
-    letzten zurück. Sehr lang (<span id="tv">3,0</span> s): neues Spiel. Wie die Taster an der Platte.</div>
+  <div class="haelfte">Seite <span id="tbb">B</span></div>
+  <div class="row">
+    <button class="taster aktion" onclick="druck('B','point')">Punkt für <span id="pfb">A</span></button>
+    <button class="taster aktion undo" onclick="druck('B','undo')">Undo</button>
+  </div>
+  <div class="msg" id="tm" style="margin-top:8px">Wie die Taster an der Platte: ein Punkt geht immer
+    an die Gegenseite. Undo nimmt den letzten Punkt zurück, egal wer ihn bekam —
+    nur einmal und nur innerhalb von 10 s.</div>
+  <div class="msg" id="tmsg" style="margin-top:6px"></div>
+  <div class="msg" id="evz" style="margin-top:6px"></div>
 </div>
 
 <div class="card"><h2>Korrektur</h2>
@@ -178,12 +187,6 @@ border:1px solid var(--line);border-radius:6px;font:13px inherit;background:#fff
   <label>Trennschärfe — <span class="val" id="vcr">1800</span> ‰</label>
   <input type="range" id="rcr" min="1000" max="3000" step="50" onchange="cfg()">
 
-  <div class="msg" style="margin-top:14px">Taster: ab wann ein Druck lang
-  (zurück) und sehr lang (neues Spiel) ist.</div>
-  <label>Lang ab — <span class="val" id="vbl">1000</span> ms</label>
-  <input type="range" id="rbl" min="300" max="2500" step="100" onchange="cfg()">
-  <label>Sehr lang ab — <span class="val" id="vbv">3000</span> ms</label>
-  <input type="range" id="rbv" min="1000" max="8000" step="250" onchange="cfg()">
 </div>
 
 <div class="card"><h2>Protokoll</h2><div id="lg"></div></div>
@@ -338,11 +341,14 @@ function getrennt(){
   km.textContent='Keine Verbindung zum Board — nichts gesendet.';
   return true;
 }
-function go(u){
+// out: where the answer is said. The correction card says it in km and sends its
+// tag and note along; the taster card says it in tmsg and sends neither, since
+// a button at the table has none either.
+function go(u, out=km, mitMarke=true){
   if(getrennt()) return;
   const q=new URLSearchParams();
-  if(gewaehlt)q.set('tag',gewaehlt);
-  if(kom.value)q.set('note',kom.value);
+  if(mitMarke && gewaehlt)q.set('tag',gewaehlt);
+  if(mitMarke && kom.value)q.set('note',kom.value);
   const s=q.toString();
   halt=Date.now()+400;
   fetch(u + (s ? (u.includes('?')?'&':'?')+s : ''))
@@ -358,60 +364,58 @@ function go(u){
       // Say what happened. Taking back a double award needs two presses, and
       // the first one discarding the open rally used to look like nothing.
       if(d && d.action==='refused'){
-        km.textContent = d.reason==='next_game_on_zaehlwerk'
-          ? 'Verbunden mit Zählwerk: das nächste Spiel beginnt dort, nicht am Taster.'
-          : 'Nichts passiert.';
+        out.textContent = ABGELEHNT[d.reason] || 'Nichts passiert.';
       } else if(d && d.undone){
-        km.textContent =
+        out.textContent =
           d.undone==='rally+point' ? 'Ballwechsel verworfen und Punkt zurueckgenommen — Stand '+d.a+':'+d.b :
           d.undone==='point'       ? 'Punkt zurueckgenommen — Stand '+d.a+':'+d.b :
           d.undone==='rally'       ? 'Laufender Ballwechsel verworfen, kein Punkt zum Zuruecknehmen.' :
                                      'Nichts mehr zurueckzunehmen.';
       }
-      gewaehlt=''; kom.value='';
-      document.querySelectorAll('.tag').forEach(t=>t.classList.remove('on'));
+      if(mitMarke){
+        gewaehlt=''; kom.value='';
+        document.querySelectorAll('.tag').forEach(t=>t.classList.remove('on'));
+      }
       tick();
-    }).catch(()=>{km.textContent='Ging nicht.';});
+    }).catch(()=>{out.textContent='Ging nicht.';});
 }
 function cfg(){
   const a=ra.value,b=rb.value,t=rt.value;
     const xa=rla.value,xb=rlb.value,cr=rcr.value;
-  const bl=rbl.value,bv=rbv.value;
   la.textContent=a;lb.textContent=b;lt.textContent=t;
     vla.textContent=xa;vlb.textContent=xb;vcr.textContent=cr;
-  vbl.textContent=bl;vbv.textContent=bv;
   halt=Date.now()+400;
-  // The board refuses a pair of press times nobody could press, and says why.
-  fetch(`/cfg?a=${a}&b=${b}&t=${t}&la=${xa}&lb=${xb}&cr=${cr}&bl=${bl}&bv=${bv}`)
+  fetch(`/cfg?a=${a}&b=${b}&t=${t}&la=${xa}&lb=${xb}&cr=${cr}`)
     .then(r=>{ if(!r.ok) r.text().then(m=>tm.textContent='Nicht übernommen: '+m); })
     .then(tick);
 }
-// The virtual buttons are held, not clicked: the page measures how long, and
-// the board decides what that was with the same thresholds a button uses. The
-// colour changes the moment a press becomes long or very long, so the finger
-// knows when to let go — the LED on a radio button will do the same (#2).
-let zeiten={bl:1000,bv:3000};
-document.querySelectorAll('button.taster').forEach(b=>{
-  let seit=0, uhr=0;
-  const zeigen=()=>{
-    const ms=Date.now()-seit;
-    b.classList.toggle('lang', ms>=zeiten.bl && ms<zeiten.bv);
-    b.classList.toggle('sehr', ms>=zeiten.bv);
-  };
-  const ende=senden=>{
-    if(!seit) return;
-    const ms=Date.now()-seit; seit=0; clearInterval(uhr);
-    b.classList.remove('lang','sehr');
-    if(senden) go('/taste?s='+b.dataset.s+'&ms='+ms);
-  };
-  b.addEventListener('pointerdown',e=>{
-    e.preventDefault(); b.setPointerCapture(e.pointerId);
-    seit=Date.now(); uhr=setInterval(zeigen,50);
-  });
-  b.addEventListener('pointerup',()=>ende(true));
-  b.addEventListener('pointercancel',()=>ende(false));
-  b.addEventListener('contextmenu',e=>e.preventDefault());
-});
+// The page's copy of the two buttons at each half. A click is a press: what it
+// does is the board's to decide, by the same rules as the buttons at the table.
+const ABGELEHNT={
+  next_game_on_zaehlwerk:'Verbunden mit Zählwerk: das nächste Spiel beginnt dort, nicht am Taster.',
+  nothing_to_undo:'Nichts zum Zurücknehmen — Undo geht nur einmal, für den letzten Punkt.',
+  undo_window_over:'Zu spät: Undo geht nur innerhalb von 10 s nach dem Punkt.',
+  no_side:'Keine Seite angegeben.'};
+function druck(seite, art){ go('/taste?s='+seite+'&k='+art, tmsg, false); }
+document.querySelectorAll('button.taster').forEach(b=>
+  b.addEventListener('contextmenu',e=>e.preventDefault()));
+// The last thing that happened to the score, from where. An undo shows here,
+// which is the only place it shows apart from a number going down.
+const QUELLE={piezo:'Piezo',mock:'Simulation',wired:'Taster',virtual:'Taster (Seite)',
+  espnow:'Funktaster',correction:'Korrektur',zaehlwerk:'Zählwerk'};
+function ereignisZeigen(d){
+  const e=d.ev;
+  if(!e){ evz.textContent=''; return; }
+  const name=s=>s==='A'?d.na:s==='B'?d.nb:'';
+  const was = e.what==='point'      ? 'Punkt für '+name(e.side)
+            : e.what==='undo'       ? 'Undo'+(e.side?' von Seite '+name(e.side):'')
+            : e.what==='refused'    ? 'abgelehnt'+(e.side?' (Seite '+name(e.side)+')':'')+': '+(ABGELEHNT[e.why]||e.why)
+            : e.what==='start_game' || e.what==='new_game' ? 'neues Spiel'
+            : e.what==='adopted'    ? 'Stand übernommen'
+            : e.what;
+  evz.textContent='Zuletzt: '+was+' · '+(QUELLE[e.src]||e.src)+' · vor '+Math.round(e.ago_ms/1000)+' s → '+e.a+':'+e.b
+    +(d.undo_ms>0 ? ' · Undo noch '+Math.ceil(d.undo_ms/1000)+' s' : '');
+}
 // Resolving zaehlwerk.local costs five seconds per request on a phone and a Mac:
 // the IPv6 lookup never gets an answer and has to time out, while the board itself
 // replies in 23 ms. Measured 5.18 / 5.12 / 5.05 s by name against 0.023 s by
@@ -476,9 +480,8 @@ function tick(){
     wn.textContent=d.over?('Sieger: '+(d.winner=='A'?d.na:d.nb)):'';
     bpa.textContent='Punkt '+d.na; bpb.textContent='Punkt '+d.nb;
     ta.textContent=d.na; tbb.textContent=d.nb;
-    zeiten={bl:d.bl,bv:d.bv};
-    tl.textContent=(d.bl/1000).toFixed(1).replace('.',',');
-    tv.textContent=(d.bv/1000).toFixed(1).replace('.',',');
+    pfa.textContent=d.nb; pfb.textContent=d.na;
+    ereignisZeigen(d);
     // Not a warning, just the truth in view. A game played without a sink
     // listening is gone the moment it is over, and nothing used to say so.
     rc.className = 'rec ' + (d.rec ? 'on' : 'off');
@@ -506,7 +509,6 @@ function tick(){
       ra.value=d.ta;rb.value=d.tb;rt.value=d.to;
       rla.value=d.la;rlb.value=d.lb;rcr.value=d.cr;
       vla.textContent=d.la;vlb.textContent=d.lb;vcr.textContent=d.cr;
-      rbl.value=d.bl;rbv.value=d.bv;vbl.textContent=d.bl;vbv.textContent=d.bv;
       la.textContent=d.ta;lb.textContent=d.tb;lt.textContent=d.to;
     }
     stand = Date.now();
