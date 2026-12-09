@@ -363,8 +363,14 @@ uint32_t letzterTreffer = 0;
 
 Eintrag  log_[8];
 int      logAnzahl = 0;
+// Every entry ever written, not only the eight still held. A snapshot keeps
+// this, because the count alone cannot be restored: once the ring is full it
+// shifts, and setting logAnzahl back left the entries that came after the
+// snapshot in place — after an undo the page showed "Punkt fuer B" over a
+// point A had won. Undo removes exactly the entries written since.
+uint32_t logGesamt = 0;
 
-struct Snapshot { int a, b; char erst, auf; bool ende; char sieg; int logN; };
+struct Snapshot { int a, b; char erst, auf; bool ende; char sieg; uint32_t logGesamt; };
 Snapshot verlauf[16];
 int verlaufN = 0;
 
@@ -373,7 +379,7 @@ void sichern() {
     for (int i = 1; i < 16; i++) verlauf[i-1] = verlauf[i];
     verlaufN = 15;
   }
-  verlauf[verlaufN++] = { punkteA, punkteB, ersterAufschlag, aufschlag, vorbei, sieger, logAnzahl };
+  verlauf[verlaufN++] = { punkteA, punkteB, ersterAufschlag, aufschlag, vorbei, sieger, logGesamt };
 }
 
 // The thresholds are what the bring-up is for, and they were lost on every
@@ -412,6 +418,7 @@ void logEintragen(String folge, String urteil, String hinweis) {
     logAnzahl = 7;
   }
   log_[logAnzahl++] = { folge, urteil, hinweis };
+  logGesamt++;
 }
 
 void punktGeben(char gewinner, String folge, String hinweis, const char *grund,
@@ -491,7 +498,12 @@ const char *zurueck(const String &marke = "", const String &kommentar = "") {
   Snapshot s = verlauf[--verlaufN];
   punkteA = s.a; punkteB = s.b; ersterAufschlag = s.erst;
   aufschlag = s.auf; vorbei = s.ende; sieger = s.sieg;
-  logAnzahl = s.logN;
+  // The entries written since the snapshot are the newest ones, so they go from
+  // the end. Entries that had already fallen out of the ring are not brought
+  // back; the list is shorter then, not wrong.
+  const uint32_t seither = logGesamt - s.logGesamt;
+  logAnzahl = seither >= (uint32_t)logAnzahl ? 0 : logAnzahl - (int)seither;
+  logGesamt = s.logGesamt;
   rally = "";
   aufschlagRally = true;
   diag::point(++pointId, rallyId, "undo", "", ' ',
@@ -1222,18 +1234,67 @@ void simulationTreiben() {
   neuesSpiel();
 }
 
-void loop() {
-  server.handleClient();
-  net::tick();
-  simulationTreiben();
-  mock::tick();
-  diag::tick();
-  reporter::tick(zwUebernehmen, mock::on());
-  fob::setBusy(spielLaeuft());
-  fob::tick();
-  ota::handle();
-  ota::tick(startWarSauber());
+// How long each step of loop() takes. The serial log of a game showed hits
+// printed only in steps of about 203 ms, so something in here holds the loop
+// for that long — and the web server, answered once per pass, waits with it.
+// Measured rather than guessed: the slowest pass of each step over ten seconds
+// is printed, and only when one of them took longer than LOOP_LANGSAM_MS.
+#ifndef ZW_LOOP_TIMING
+#define ZW_LOOP_TIMING 1
+#endif
+#if ZW_LOOP_TIMING
+const uint32_t LOOP_LANGSAM_MS = 50;
+const uint32_t LOOP_BERICHT_MS = 10000;
+const char *const LOOP_SCHRITTE[] = {"web", "net", "sim", "mock", "diag",
+                                     "report", "fob", "ota", "hits"};
+const int LOOP_N = sizeof(LOOP_SCHRITTE) / sizeof(LOOP_SCHRITTE[0]);
+uint32_t loopMaxUs[LOOP_N] = {0};
+uint32_t loopPassMaxUs = 0, loopPaesse = 0, loopBerichtMs = 0;
+#define LOOP_SCHRITT(i, aufruf)                                   \
+  do {                                                            \
+    const uint32_t t0_ = micros();                                \
+    aufruf;                                                       \
+    const uint32_t d_ = micros() - t0_;                           \
+    if (d_ > loopMaxUs[i]) loopMaxUs[i] = d_;                     \
+  } while (0)
 
+void loopZeitBerichten(uint32_t passUs) {
+  loopPaesse++;
+  if (passUs > loopPassMaxUs) loopPassMaxUs = passUs;
+  if (millis() - loopBerichtMs < LOOP_BERICHT_MS) return;
+  loopBerichtMs = millis();
+  if (loopPassMaxUs / 1000 >= LOOP_LANGSAM_MS) {
+    String z = "[loop] slow: max pass " + String(loopPassMaxUs / 1000) + " ms over " +
+               String(loopPaesse) + " passes;";
+    for (int i = 0; i < LOOP_N; i++) {
+      if (loopMaxUs[i] >= 1000) z += String(" ") + LOOP_SCHRITTE[i] + "=" + String(loopMaxUs[i] / 1000) + "ms";
+    }
+    Serial.println(z);
+  }
+  for (int i = 0; i < LOOP_N; i++) loopMaxUs[i] = 0;
+  loopPassMaxUs = 0;
+  loopPaesse = 0;
+}
+#else
+#define LOOP_SCHRITT(i, aufruf) aufruf
+#endif
+
+void loop() {
+#if ZW_LOOP_TIMING
+  const uint32_t passStartUs = micros();
+#endif
+  LOOP_SCHRITT(0, server.handleClient());
+  LOOP_SCHRITT(1, net::tick());
+  LOOP_SCHRITT(2, simulationTreiben());
+  LOOP_SCHRITT(3, mock::tick());
+  LOOP_SCHRITT(4, diag::tick());
+  LOOP_SCHRITT(5, reporter::tick(zwUebernehmen, mock::on()));
+  LOOP_SCHRITT(6, { fob::setBusy(spielLaeuft()); fob::tick(); });
+  LOOP_SCHRITT(7, { ota::handle(); ota::tick(startWarSauber()); });
+
+#if ZW_LOOP_TIMING
+  const uint32_t hitsStartUs = micros();
+#endif
   Treffer t;
   while (xQueueReceive(queue, &t, 0) == pdTRUE) {
     if (vorbei) continue;
@@ -1249,4 +1310,10 @@ void loop() {
 
   if (rally.length() > 0 && millis() - letzterTreffer > (uint32_t)rallyTimeout)
     rallyBeenden();
+
+#if ZW_LOOP_TIMING
+  const uint32_t hitsUs = micros() - hitsStartUs;
+  if (hitsUs > loopMaxUs[8]) loopMaxUs[8] = hitsUs;
+  loopZeitBerichten(micros() - passStartUs);
+#endif
 }
