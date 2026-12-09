@@ -19,6 +19,7 @@ One PlatformIO project. Two of the planned environments are written:
 | --- | ----- | ----- | ---- | ----- |
 | `piezo` | ESP32 dev module | Mains | Hit detection and scoreboard | written |
 | `piezo-test` | ESP32 dev module | Mains | Same firmware, starts in mock mode | written |
+| `board-v1` | ESP32 dev module | Mains | Same firmware with the pins of the board at our table | written |
 | `native` | — the laptop | — | Unity tests of the rules | written |
 | `button` | ESP32-C3 Super Mini | Battery, deep sleep | Wake on press, send, sleep | [#2](../../issues/2) |
 | `hub` | ESP32 | Mains | Receive, forward over HTTP | [#3](../../issues/3) |
@@ -99,6 +100,31 @@ are looking at.
 | `task wifi:esp` | Join the access point the board carries when its network is not there. Its name holds the chip id |
 | `task wifi:back` | Rejoin the usual wifi |
 | `task docs:serve` | Preview the TechDocs the way Backstage renders them |
+
+## Board v1 bauen und flashen
+
+The board at our table is wired differently from the defaults in
+`include/config.h`, so it has an environment of its own in `platformio.ini`:
+
+| | `piezo` (default) | `board-v1` |
+| --- | --- | --- |
+| Piezo half A | GPIO34 | GPIO36 (SVP) |
+| Piezo half B | GPIO35 | GPIO39 (SVN) |
+| Buttons half B | 33 / 32 | 33 / 32 |
+| Buttons half A | 14 / 27, off | 14 / 27, off until wired |
+| Upload speed | default (460800) | 230400 |
+
+```bash
+pio run -e board-v1 -t upload      # firmware
+pio run -e board-v1 -t uploadfs    # the web UI, the same image as for piezo
+pio device monitor -e board-v1
+```
+
+Once half A's buttons are wired, set `-DZW_BTN_A_ENABLED=1` in that
+environment. Wifi and the OTA password do not go there. They stay in
+`secrets.ini`, as for every environment, so a board-v1 build from CI carries
+none. Every release has `firmware-vX.Y.Z-board-v1.bin` next to the `piezo`
+firmware, and both use the same `littlefs` image.
 
 ## The web UI is a second image
 
