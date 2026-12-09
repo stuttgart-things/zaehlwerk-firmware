@@ -19,6 +19,8 @@ tools/log-sink/log-sink
 # Recorded sessions
 sink-data/
 tools/log-sink/sessions/
+# Serial logs recorded at the table
+logs/
 
 # Editoren
 .vscode/
