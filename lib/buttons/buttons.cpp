@@ -2,12 +2,8 @@
 
 namespace buttons {
 
-const char *gestureName(Gesture g) {
-  switch (g) {
-    case Gesture::Short: return "short";
-    case Gesture::Long:  return "long";
-    default:             return "very_long";
-  }
+const char *kindName(Kind k) {
+  return k == Kind::Undo ? "undo" : "point_for_opponent";
 }
 
 const char *sourceName(Source s) {
@@ -28,38 +24,33 @@ const char *actionName(Action a) {
   }
 }
 
-// Below 200 ms a long press is a tap held a moment too long, and a very long
-// press beyond ten seconds is one nobody keeps a finger on. The gap between the
-// two keeps them apart for a person, not just for the comparison.
-bool valid(const Timing &t) {
-  return t.longMs >= 200 && t.veryLongMs <= 10000 && t.veryLongMs >= t.longMs + 500;
-}
-
-Gesture classify(uint32_t heldMs, const Timing &t) {
-  if (heldMs >= t.veryLongMs) return Gesture::VeryLong;
-  if (heldMs >= t.longMs) return Gesture::Long;
-  return Gesture::Short;
+char opponent(char side) {
+  if (side == 'A') return 'B';
+  if (side == 'B') return 'A';
+  return ' ';
 }
 
 Decision decide(const Event &e, const Board &b) {
-  switch (e.gesture) {
-    case Gesture::Short:
-      if (e.side != 'A' && e.side != 'B') return {Action::Refused, "no_side"};
-      if (!b.gameOver) return {Action::Point, ""};
-      // A point after the game is won has nowhere to go. Unlinked it is the
-      // natural way to begin the next one; linked, the next game is zaehlwerk's.
-      if (b.linked) return {Action::Refused, "next_game_on_zaehlwerk"};
-      return {Action::StartGame, ""};
+  // Both buttons belong to a half. A press that cannot say whose it is would
+  // give a point to nobody in particular, or let anyone take one back.
+  if (e.side != 'A' && e.side != 'B') return {Action::Refused, ' ', "no_side"};
 
-    case Gesture::Long:
-      // Also after the game is won: taking back the match point is exactly
-      // what somebody who just pressed one point too many reaches for.
-      return {Action::Undo, ""};
-
-    default:
-      if (b.linked) return {Action::Refused, "next_game_on_zaehlwerk"};
-      return {Action::NewGame, ""};
+  if (e.kind == Kind::Undo) {
+    if (!b.undoable) return {Action::Refused, ' ', "nothing_to_undo"};
+    // Unsigned subtraction, so a millis() that wrapped in between still gives
+    // the right age.
+    if (b.nowMs - b.lastPointMs > UNDO_WINDOW_MS)
+      return {Action::Refused, ' ', "undo_window_over"};
+    // Also after the game is won: taking back the match point is exactly what
+    // somebody who just conceded one point too many reaches for.
+    return {Action::Undo, ' ', ""};
   }
+
+  if (!b.gameOver) return {Action::Point, opponent(e.side), ""};
+  // A point after the game is won has nowhere to go. Unlinked it is the
+  // natural way to begin the next one; linked, the next game is zaehlwerk's.
+  if (b.linked) return {Action::Refused, ' ', "next_game_on_zaehlwerk"};
+  return {Action::StartGame, ' ', ""};
 }
 
 }  // namespace buttons

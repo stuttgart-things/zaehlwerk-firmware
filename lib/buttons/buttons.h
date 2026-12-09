@@ -4,57 +4,55 @@
 
 // One way in for every button, whatever it is made of (#56).
 //
-// A press arrives as an Event — which half, which gesture, from where — and
-// decide() says what it does to the game. The scoring code consumes only that
-// and never learns whether the press came from the board's page, a radio
+// A press arrives as an Event — which half, which kind of button, from where —
+// and decide() says what it does to the game. The scoring code consumes only
+// that and never learns whether the press came from the board's page, a radio
 // button (#58) or a wire. A fourth kind of button is a new Source and nothing
 // else.
+//
+// Every player has two buttons at their own half:
+//
+//   "Punkt für Gegner"  gives the OTHER half a point. Nobody can give themselves
+//                       one: a point is conceded, the way it is at a table
+//                       anyway, which also takes away any reason to cheat.
+//   "Undo"              takes back the last point, whoever got it and whether a
+//                       piezo or a button gave it — but only within
+//                       UNDO_WINDOW_MS of it, and only that one point. A second
+//                       press does nothing; going further back is a correction
+//                       on the board's page.
 //
 // No Arduino underneath, so `pio test -e native` reaches all of it.
 namespace buttons {
 
-// What a press was. The button that is pressed decides this, because only it
-// sees both ends of the press (#2): a gesture rebuilt from two timestamps sent
-// over a radio that drops frames would be guessed at the far end. The page is
-// a button too and is timed with classify() below.
-//
-// A new game is a very long press on either half, not both halves held long:
-// pairing two long presses would hold every undo back by the pairing window
-// (#56). With one button deciding alone, an undo acts the moment it is let go.
-enum class Gesture : uint8_t { Short, Long, VeryLong };
+// How long after a point its undo still works.
+#ifndef ZW_UNDO_WINDOW_MS
+#define ZW_UNDO_WINDOW_MS 10000
+#endif
+constexpr uint32_t UNDO_WINDOW_MS = ZW_UNDO_WINDOW_MS;
+
+enum class Kind : uint8_t { PointForOpponent, Undo };
 
 enum class Source : uint8_t { Virtual, EspNow, Wired };
 
-const char *gestureName(Gesture g);  // short | long | very_long
+const char *kindName(Kind k);        // point_for_opponent | undo
 const char *sourceName(Source s);    // virtual | espnow | wired
 
-// Where long and very long begin, in milliseconds held. Adjustable on the
-// board's page; the defaults are the ones the button mock started from.
-struct Timing {
-  uint32_t longMs = 1000;
-  uint32_t veryLongMs = 3000;
-};
-
-// A timing that cannot be pressed is refused rather than stored: long has to be
-// longer than a tap and very long has to be reachable after long.
-bool valid(const Timing &t);
-
-Gesture classify(uint32_t heldMs, const Timing &t);
+// The other half. Anything that is not 'A' or 'B' has none and gets ' '.
+char opponent(char side);
 
 struct Event {
-  // 'A' or 'B', the table half the button belongs to. Only a point needs one;
-  // the page's "take back" and "new game" belong to no half and send ' '.
+  // 'A' or 'B', the table half the button sits at — the half of the player who
+  // pressed it, not the half that gets the point.
   char side;
-  Gesture gesture;
+  Kind kind;
   Source source;
-  uint32_t heldMs;  // as measured, for the log; 0 when the button only sent the gesture
 };
 
 enum class Action : uint8_t {
-  Point,      // a point for this half
-  StartGame,  // a short press after the game is over starts the next one
+  Point,      // a point for Decision::side
+  StartGame,  // a press after the game is over starts the next one
   Undo,       // take back the last point
-  NewGame,    // start over
+  NewGame,    // start over; only the page's correction does this, never a button
   Refused,    // nothing happens; `reason` says why
 };
 
@@ -64,14 +62,19 @@ const char *actionName(Action a);  // point | start_game | undo | new_game | ref
 struct Board {
   bool gameOver;  // the game is won and no new one has started
   // Joined to a match at zaehlwerk-api (#71). The score is zaehlwerk's then,
-  // and zaehlwerk has no door for a table to start a new game — ending the
-  // match is the nearest, and that cannot be taken back. So while linked a
-  // button never starts a game; the next one starts on zaehlwerk.
+  // and zaehlwerk has no door for a table to start a new game. So while linked
+  // a button never starts a game; the next one starts on zaehlwerk.
   bool linked;
+  // The last thing that changed the score was a point that has not been taken
+  // back. False after an undo, a new game, and before the first point.
+  bool undoable;
+  uint32_t lastPointMs;  // millis() when that point was given
+  uint32_t nowMs;        // millis() now; differences survive the wrap at 49 days
 };
 
 struct Decision {
   Action action;
+  char side;           // for Point: the half that gets it; ' ' otherwise
   const char *reason;  // empty unless refused
 };
 

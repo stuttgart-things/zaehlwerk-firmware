@@ -1,4 +1,5 @@
-// Tests of the button input path: how long a press was, and what it does.
+// Tests of the button input path: what a press on "Punkt für Gegner" or "Undo"
+// does to the game.
 
 #include <unity.h>
 
@@ -6,139 +7,148 @@
 #include "buttons.h"
 
 using buttons::Action;
-using buttons::Gesture;
+using buttons::Kind;
 using buttons::Source;
 
 void setUp() {}
 void tearDown() {}
 
-static buttons::Event press(char side, Gesture g) {
-  return {side, g, Source::Virtual, 0};
+static buttons::Event press(char side, Kind k) {
+  return {side, k, Source::Wired};
 }
 
-static const buttons::Board PLAYING{false, false};
-static const buttons::Board OVER{true, false};
-static const buttons::Board LINKED{false, true};
-static const buttons::Board LINKED_OVER{true, true};
-
-/* ---------- timing ---------- */
-
-static void a_press_just_under_the_long_threshold_is_short() {
-  const buttons::Timing t;
-  TEST_ASSERT_EQUAL(Gesture::Short, buttons::classify(0, t));
-  TEST_ASSERT_EQUAL(Gesture::Short, buttons::classify(999, t));
+// A point was given at 1000 ms; the board looks at `now`.
+static buttons::Board playing(uint32_t now, bool undoable = true) {
+  return {false, false, undoable, 1000, now};
 }
 
-static void a_press_at_the_long_threshold_is_long() {
-  const buttons::Timing t;
-  TEST_ASSERT_EQUAL(Gesture::Long, buttons::classify(1000, t));
-  TEST_ASSERT_EQUAL(Gesture::Long, buttons::classify(2999, t));
-}
+/* ---------- Punkt für Gegner ---------- */
 
-static void a_press_at_the_very_long_threshold_is_very_long() {
-  const buttons::Timing t;
-  TEST_ASSERT_EQUAL(Gesture::VeryLong, buttons::classify(3000, t));
-  TEST_ASSERT_EQUAL(Gesture::VeryLong, buttons::classify(60000, t));
-}
-
-static void the_thresholds_are_the_ones_that_are_set() {
-  buttons::Timing t;
-  t.longMs = 600;
-  t.veryLongMs = 2000;
-  TEST_ASSERT_EQUAL(Gesture::Short, buttons::classify(599, t));
-  TEST_ASSERT_EQUAL(Gesture::Long, buttons::classify(600, t));
-  TEST_ASSERT_EQUAL(Gesture::VeryLong, buttons::classify(2000, t));
-}
-
-static void a_timing_nobody_can_press_is_not_valid() {
-  TEST_ASSERT_TRUE(buttons::valid(buttons::Timing{}));
-  TEST_ASSERT_FALSE(buttons::valid(buttons::Timing{100, 3000}));    // long is a tap
-  TEST_ASSERT_FALSE(buttons::valid(buttons::Timing{1000, 1200}));   // too close to long
-  TEST_ASSERT_FALSE(buttons::valid(buttons::Timing{3000, 1000}));   // the wrong way round
-  TEST_ASSERT_FALSE(buttons::valid(buttons::Timing{1000, 20000}));  // nobody holds that long
-}
-
-/* ---------- what a press does ---------- */
-
-static void a_short_press_is_a_point_for_its_half() {
-  const buttons::Decision a = buttons::decide(press('A', Gesture::Short), PLAYING);
+static void a_point_goes_to_the_other_half() {
+  const auto a = buttons::decide(press('A', Kind::PointForOpponent), playing(2000));
   TEST_ASSERT_EQUAL(Action::Point, a.action);
-  TEST_ASSERT_EQUAL(Action::Point, buttons::decide(press('B', Gesture::Short), LINKED).action);
+  TEST_ASSERT_EQUAL_CHAR('B', a.side);
+
+  const auto b = buttons::decide(press('B', Kind::PointForOpponent), playing(2000));
+  TEST_ASSERT_EQUAL(Action::Point, b.action);
+  TEST_ASSERT_EQUAL_CHAR('A', b.side);
 }
 
-static void a_short_press_after_the_game_starts_the_next() {
-  TEST_ASSERT_EQUAL(Action::StartGame, buttons::decide(press('B', Gesture::Short), OVER).action);
+static void no_button_gives_its_own_half_a_point() {
+  const char haelften[] = {'A', 'B'};
+  for (char s : haelften) {
+    const auto d = buttons::decide(press(s, Kind::PointForOpponent), playing(2000));
+    TEST_ASSERT_TRUE(d.side != s);
+  }
 }
 
-static void a_long_press_takes_back_the_last_point_at_once() {
-  TEST_ASSERT_EQUAL(Action::Undo, buttons::decide(press('A', Gesture::Long), PLAYING).action);
-  TEST_ASSERT_EQUAL(Action::Undo, buttons::decide(press('A', Gesture::Long), LINKED).action);
+static void a_press_without_a_half_is_refused() {
+  const auto p = buttons::decide(press(' ', Kind::PointForOpponent), playing(2000));
+  TEST_ASSERT_EQUAL(Action::Refused, p.action);
+  TEST_ASSERT_EQUAL_STRING("no_side", p.reason);
+
+  const auto u = buttons::decide(press(' ', Kind::Undo), playing(2000));
+  TEST_ASSERT_EQUAL(Action::Refused, u.action);
+  TEST_ASSERT_EQUAL_STRING("no_side", u.reason);
 }
 
-static void a_long_press_after_the_game_can_still_take_back_the_match_point() {
-  TEST_ASSERT_EQUAL(Action::Undo, buttons::decide(press('B', Gesture::Long), OVER).action);
-  TEST_ASSERT_EQUAL(Action::Undo, buttons::decide(press('B', Gesture::Long), LINKED_OVER).action);
+static void a_point_after_the_game_starts_the_next() {
+  const buttons::Board over{true, false, true, 1000, 2000};
+  TEST_ASSERT_EQUAL(Action::StartGame,
+                    buttons::decide(press('A', Kind::PointForOpponent), over).action);
 }
 
-static void a_very_long_press_starts_a_new_game() {
-  TEST_ASSERT_EQUAL(Action::NewGame, buttons::decide(press('A', Gesture::VeryLong), PLAYING).action);
-  TEST_ASSERT_EQUAL(Action::NewGame, buttons::decide(press('B', Gesture::VeryLong), OVER).action);
-}
-
-static void while_linked_no_button_starts_a_game() {
-  const buttons::Decision v = buttons::decide(press('A', Gesture::VeryLong), LINKED);
-  TEST_ASSERT_EQUAL(Action::Refused, v.action);
-  TEST_ASSERT_EQUAL_STRING("next_game_on_zaehlwerk", v.reason);
-  const buttons::Decision s = buttons::decide(press('A', Gesture::Short), LINKED_OVER);
-  TEST_ASSERT_EQUAL(Action::Refused, s.action);
-  TEST_ASSERT_EQUAL_STRING("next_game_on_zaehlwerk", s.reason);
-}
-
-static void a_point_needs_a_half() {
-  const buttons::Decision d = buttons::decide(press(' ', Gesture::Short), PLAYING);
+static void linked_a_point_after_the_game_starts_nothing() {
+  const buttons::Board over{true, true, true, 1000, 2000};
+  const auto d = buttons::decide(press('A', Kind::PointForOpponent), over);
   TEST_ASSERT_EQUAL(Action::Refused, d.action);
-  TEST_ASSERT_EQUAL_STRING("no_side", d.reason);
+  TEST_ASSERT_EQUAL_STRING("next_game_on_zaehlwerk", d.reason);
 }
 
-// The page's "take back" and "new game" belong to no half.
-static void taking_back_and_starting_over_need_no_half() {
-  TEST_ASSERT_EQUAL(Action::Undo, buttons::decide(press(' ', Gesture::Long), PLAYING).action);
-  TEST_ASSERT_EQUAL(Action::NewGame, buttons::decide(press(' ', Gesture::VeryLong), PLAYING).action);
+static void linked_a_point_during_the_game_is_a_point() {
+  const buttons::Board linked{false, true, true, 1000, 2000};
+  TEST_ASSERT_EQUAL(Action::Point,
+                    buttons::decide(press('B', Kind::PointForOpponent), linked).action);
 }
 
-static void only_a_refusal_carries_a_reason() {
-  TEST_ASSERT_EQUAL_STRING("", buttons::decide(press('A', Gesture::Short), PLAYING).reason);
+/* ---------- Undo ---------- */
+
+static void undo_from_either_half_takes_back_the_last_point() {
+  TEST_ASSERT_EQUAL(Action::Undo, buttons::decide(press('A', Kind::Undo), playing(2000)).action);
+  TEST_ASSERT_EQUAL(Action::Undo, buttons::decide(press('B', Kind::Undo), playing(2000)).action);
+}
+
+static void undo_works_up_to_the_end_of_the_window() {
+  const uint32_t ende = 1000 + buttons::UNDO_WINDOW_MS;
+  TEST_ASSERT_EQUAL(Action::Undo, buttons::decide(press('B', Kind::Undo), playing(ende)).action);
+}
+
+static void undo_after_the_window_does_nothing() {
+  const uint32_t danach = 1000 + buttons::UNDO_WINDOW_MS + 1;
+  const auto d = buttons::decide(press('B', Kind::Undo), playing(danach));
+  TEST_ASSERT_EQUAL(Action::Refused, d.action);
+  TEST_ASSERT_EQUAL_STRING("undo_window_over", d.reason);
+}
+
+static void the_window_is_ten_seconds() {
+  TEST_ASSERT_EQUAL_UINT32(10000, buttons::UNDO_WINDOW_MS);
+}
+
+static void a_second_undo_does_nothing() {
+  // After an undo the board reports nothing undoable until the next point.
+  const auto d = buttons::decide(press('A', Kind::Undo), playing(2000, false));
+  TEST_ASSERT_EQUAL(Action::Refused, d.action);
+  TEST_ASSERT_EQUAL_STRING("nothing_to_undo", d.reason);
+}
+
+static void undo_counts_across_the_millis_wrap() {
+  // A point 2 s before millis() wrapped, undone 3 s after it: 5 s, inside.
+  const buttons::Board b{false, false, true, 0xFFFFFFFFu - 1999u, 3000};
+  TEST_ASSERT_EQUAL(Action::Undo, buttons::decide(press('A', Kind::Undo), b).action);
+}
+
+static void undo_still_works_after_the_match_point() {
+  const buttons::Board over{true, false, true, 1000, 4000};
+  TEST_ASSERT_EQUAL(Action::Undo, buttons::decide(press('B', Kind::Undo), over).action);
 }
 
 /* ---------- names in the log ---------- */
 
-static void the_names_are_the_ones_the_log_uses() {
-  TEST_ASSERT_EQUAL_STRING("short", buttons::gestureName(Gesture::Short));
-  TEST_ASSERT_EQUAL_STRING("long", buttons::gestureName(Gesture::Long));
-  TEST_ASSERT_EQUAL_STRING("very_long", buttons::gestureName(Gesture::VeryLong));
+static void names_in_the_log() {
+  TEST_ASSERT_EQUAL_STRING("point_for_opponent", buttons::kindName(Kind::PointForOpponent));
+  TEST_ASSERT_EQUAL_STRING("undo", buttons::kindName(Kind::Undo));
   TEST_ASSERT_EQUAL_STRING("virtual", buttons::sourceName(Source::Virtual));
   TEST_ASSERT_EQUAL_STRING("espnow", buttons::sourceName(Source::EspNow));
   TEST_ASSERT_EQUAL_STRING("wired", buttons::sourceName(Source::Wired));
-  TEST_ASSERT_EQUAL_STRING("new_game", buttons::actionName(Action::NewGame));
+  TEST_ASSERT_EQUAL_STRING("point", buttons::actionName(Action::Point));
   TEST_ASSERT_EQUAL_STRING("start_game", buttons::actionName(Action::StartGame));
+  TEST_ASSERT_EQUAL_STRING("undo", buttons::actionName(Action::Undo));
+  TEST_ASSERT_EQUAL_STRING("new_game", buttons::actionName(Action::NewGame));
+  TEST_ASSERT_EQUAL_STRING("refused", buttons::actionName(Action::Refused));
+}
+
+static void the_opponent_of_a_half() {
+  TEST_ASSERT_EQUAL_CHAR('B', buttons::opponent('A'));
+  TEST_ASSERT_EQUAL_CHAR('A', buttons::opponent('B'));
+  TEST_ASSERT_EQUAL_CHAR(' ', buttons::opponent(' '));
 }
 
 int main(int, char **) {
   UNITY_BEGIN();
-  RUN_TEST(a_press_just_under_the_long_threshold_is_short);
-  RUN_TEST(a_press_at_the_long_threshold_is_long);
-  RUN_TEST(a_press_at_the_very_long_threshold_is_very_long);
-  RUN_TEST(the_thresholds_are_the_ones_that_are_set);
-  RUN_TEST(a_timing_nobody_can_press_is_not_valid);
-  RUN_TEST(a_short_press_is_a_point_for_its_half);
-  RUN_TEST(a_short_press_after_the_game_starts_the_next);
-  RUN_TEST(a_long_press_takes_back_the_last_point_at_once);
-  RUN_TEST(a_long_press_after_the_game_can_still_take_back_the_match_point);
-  RUN_TEST(a_very_long_press_starts_a_new_game);
-  RUN_TEST(while_linked_no_button_starts_a_game);
-  RUN_TEST(a_point_needs_a_half);
-  RUN_TEST(taking_back_and_starting_over_need_no_half);
-  RUN_TEST(only_a_refusal_carries_a_reason);
-  RUN_TEST(the_names_are_the_ones_the_log_uses);
+  RUN_TEST(a_point_goes_to_the_other_half);
+  RUN_TEST(no_button_gives_its_own_half_a_point);
+  RUN_TEST(a_press_without_a_half_is_refused);
+  RUN_TEST(a_point_after_the_game_starts_the_next);
+  RUN_TEST(linked_a_point_after_the_game_starts_nothing);
+  RUN_TEST(linked_a_point_during_the_game_is_a_point);
+  RUN_TEST(undo_from_either_half_takes_back_the_last_point);
+  RUN_TEST(undo_works_up_to_the_end_of_the_window);
+  RUN_TEST(undo_after_the_window_does_nothing);
+  RUN_TEST(the_window_is_ten_seconds);
+  RUN_TEST(a_second_undo_does_nothing);
+  RUN_TEST(undo_counts_across_the_millis_wrap);
+  RUN_TEST(undo_still_works_after_the_match_point);
+  RUN_TEST(names_in_the_log);
+  RUN_TEST(the_opponent_of_a_half);
   return UNITY_END();
 }

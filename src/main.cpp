@@ -50,6 +50,7 @@
 #include "ota.h"
 #include "reporter.h"
 #include "version.h"
+#include "wired.h"
 
 /* ================= configuration ================= */
 const int  PIN_A = ZW_PIN_A;
@@ -71,11 +72,25 @@ volatile int logSchwelleB = 120;
 // It classifies today, it does not yet decide — see diag::Hit::counted.
 volatile int clearRatioPromille = 1800;
 
-// Where a press on a button becomes long (take back) and very long (new game).
-// The page's virtual buttons are timed with these, and the radio buttons (#58)
-// will be told them. See lib/buttons.
-volatile int tasteLangMs     = 1000;
-volatile int tasteSehrLangMs = 3000;
+// What a button's undo needs to know (lib/buttons): whether the last change to
+// the score was a point not yet taken back, and when it was given. Set by every
+// point, whichever piezo, button or correction gave it; cleared by every undo
+// and by a new game.
+bool     undoBereit = false;
+uint32_t letzterPunktMs = 0;
+
+// The last thing that happened to the score, with where it came from, so the
+// page can show it — an undo in particular, which otherwise only shows as a
+// number going down. Also printed on the serial line as it happens.
+struct Ereignis {
+  const char *quelle;  // piezo | wired | virtual | espnow | correction
+  const char *art;     // point | undo | start_game | new_game | refused
+  char seite;          // the half that got the point, or that pressed
+  const char *grund;   // why a press was refused; "" otherwise
+  uint32_t ms;
+  int a, b;            // the score after it
+};
+Ereignis letztesEreignis{nullptr, "", ' ', "", 0, 0, 0};
 
 const int SPERRE_MS  = 60;          // Nachklingen
 const int FENSTER_MS = 30;          // Vergleichsfenster zwischen den Kanälen
@@ -400,8 +415,6 @@ void cfgLaden() {
   lies("log_a",  logSchwelleA);
   lies("log_b",  logSchwelleB);
   lies("ratio",  clearRatioPromille);
-  lies("btn_l",  tasteLangMs);
-  lies("btn_v",  tasteSehrLangMs);
   p.end();
 }
 
@@ -421,12 +434,25 @@ void logEintragen(String folge, String urteil, String hinweis) {
   logGesamt++;
 }
 
+// Every change to the score, and every press that was refused, with where it
+// came from and when. On the serial line at once, and kept for /state so the
+// page can show the last one.
+void ereignisMerken(const char *quelle, const char *art, char seite, const char *grund = "") {
+  letztesEreignis = {quelle, art, seite, grund ? grund : "", millis(), punkteA, punkteB};
+  Serial.printf("[event] %lu ms  %-10s %-10s %c  %d:%d%s%s\n", (unsigned long)letztesEreignis.ms,
+                quelle, art, seite == 'A' || seite == 'B' ? seite : '-', punkteA, punkteB,
+                *letztesEreignis.grund ? "  " : "", letztesEreignis.grund);
+}
+
 void punktGeben(char gewinner, String folge, String hinweis, const char *grund,
                 const String &marke = "", const String &kommentar = "") {
   const int vorA = punkteA, vorB = punkteB;
   const char vorAufschlag = aufschlag;
 
   if (gewinner == 'A') punkteA++; else punkteB++;
+  // Whoever gave it, this is now the point a button's undo would take back.
+  undoBereit = true;
+  letzterPunktMs = millis();
   aufschlagRally = true;
   if (game::beendet(punkteA, punkteB)) { vorbei = true; sieger = gewinner; }
   else aufschlag = game::aufschlagFuer(punkteA, punkteB, ersterAufschlag);
@@ -468,6 +494,7 @@ void rallyBeenden() {
     return;
   }
   punktGeben(u.gewinner, folge, String(u.hinweis.c_str()), u.grund);
+  ereignisMerken(mock::on() ? "mock" : "piezo", "point", u.gewinner);
   reporter::rally(u.gewinner, folge, pointId, rallyId, mock::on());
 }
 
@@ -492,11 +519,22 @@ const char *zurueck(const String &marke = "", const String &kommentar = "") {
     rallyOffen = false;
     ballwechselVerworfen = true;
   }
+  // A rally that ended without a point — the ball bounced before a serve, or
+  // was picked up — left a snapshot of the very score it ended on. Popping that
+  // changed nothing and the press looked dead. Undo means the last point, so
+  // those are passed over.
+  while (verlaufN > 0 && verlauf[verlaufN - 1].a == punkteA &&
+         verlauf[verlaufN - 1].b == punkteB && verlauf[verlaufN - 1].ende == vorbei)
+    verlaufN--;
+  // Taken back or not, the last point is no longer one a button may undo: one
+  // step only, never a second press reaching further back.
+  undoBereit = false;
   if (verlaufN == 0) return ballwechselVerworfen ? "rally" : "nothing";
   const int vorA = punkteA, vorB = punkteB;
   const char vorAufschlag = aufschlag;
   Snapshot s = verlauf[--verlaufN];
-  punkteA = s.a; punkteB = s.b; ersterAufschlag = s.erst;
+  // Never below zero, whatever a snapshot says.
+  punkteA = s.a < 0 ? 0 : s.a; punkteB = s.b < 0 ? 0 : s.b; ersterAufschlag = s.erst;
   aufschlag = s.auf; vorbei = s.ende; sieger = s.sieg;
   // The entries written since the snapshot are the newest ones, so they go from
   // the end. Entries that had already fallen out of the ring are not brought
@@ -524,16 +562,10 @@ void neuesSpiel() {
   punkteA = punkteB = 0; vorbei = false; sieger = ' ';
   aufschlag = ersterAufschlag; rally = ""; logAnzahl = 0; verlaufN = 0;
   aufschlagRally = true;
+  undoBereit = false;
   satzNummer++;
   diag::match("start", spieler[0], spieler[1],
               seiteZuSpieler[0], seiteZuSpieler[1], satzNummer);
-}
-
-buttons::Timing tastenZeiten() {
-  buttons::Timing t;
-  t.longMs = (uint32_t)tasteLangMs;
-  t.veryLongMs = (uint32_t)tasteSehrLangMs;
-  return t;
 }
 
 struct TastenErgebnis {
@@ -541,38 +573,49 @@ struct TastenErgebnis {
   const char *undone;  // what zurueck() took back, for the page; "" otherwise
 };
 
+// A point given by hand, from a button or the correction card. The open rally
+// goes: whoever gives a point by hand is saying how it ended.
+void handPunkt(char seite, const String &hinweis, const char *grund,
+               const String &marke = "", const String &kommentar = "") {
+  pausieren();
+  sichern(); rally = "";
+  punktGeben(seite, "", hinweis, grund, marke, kommentar);
+  reporter::manualPoint(seite, pointId, mock::on());
+}
+
+// Taking back by hand. Joined, one press takes back one point at zaehlwerk,
+// whatever the board had left to pop locally: the score there is the one that
+// counts. An undo event with its own id, never POST /matches/{id}/undo (#67).
+const char *handZurueck(uint32_t &bezug, const String &marke = "",
+                        const String &kommentar = "") {
+  pausieren();
+  const uint32_t vorher = pointId;
+  const char *undone = zurueck(marke, kommentar);
+  reporter::undo(pointId != vorher ? pointId : 0, mock::on());
+  if (pointId != vorher) bezug = pointId;
+  return undone;
+}
+
 // The one consumer of every button press (#56). The page's buttons, the radio
-// buttons and anything wired later all end here, and nothing below this line
-// knows which of them it was — the log does, from the event.
-//
-// tag and note come only from the page's correction card; a button in the hand
-// has neither.
-TastenErgebnis taste(const buttons::Event &e, const String &marke = "",
-                     const String &kommentar = "") {
-  const buttons::Board brett{vorbei, reporter::linked(mock::on())};
+// buttons and the wired ones all end here, and nothing below this line knows
+// which of them it was — the log does, from the event. What a press does is
+// lib/buttons' to say: a point for the other half, or an undo of the last point
+// within its window.
+TastenErgebnis taste(const buttons::Event &e) {
+  const buttons::Board brett{vorbei, reporter::linked(mock::on()), undoBereit,
+                             letzterPunktMs, millis()};
   const buttons::Decision d = buttons::decide(e, brett);
   const char *undone = "";
   uint32_t bezug = 0;
 
   switch (d.action) {
     case buttons::Action::Point:
-      pausieren();
-      sichern(); rally = "";
-      punktGeben(e.side, "", "Manuell vergeben.", "manual", marke, kommentar);
-      reporter::manualPoint(e.side, pointId, mock::on());
+      handPunkt(d.side, String("Punkt abgegeben von Seite ") + e.side + ".", "conceded");
       bezug = pointId;
       break;
-    case buttons::Action::Undo: {
-      pausieren();
-      const uint32_t vorher = pointId;
-      undone = zurueck(marke, kommentar);
-      // Joined, one press takes back one point at zaehlwerk, whatever the board
-      // had left to pop locally: the score there is the one that counts. An
-      // undo event with its own id, never POST /matches/{id}/undo (#67).
-      reporter::undo(pointId != vorher ? pointId : 0, mock::on());
-      if (pointId != vorher) bezug = pointId;
+    case buttons::Action::Undo:
+      undone = handZurueck(bezug);
       break;
-    }
     case buttons::Action::StartGame:
     case buttons::Action::NewGame:
       neuesSpiel();
@@ -581,13 +624,48 @@ TastenErgebnis taste(const buttons::Event &e, const String &marke = "",
       break;
   }
 
-  diag::button(buttons::sourceName(e.source), buttons::gestureName(e.gesture), e.side,
-               e.heldMs, buttons::actionName(d.action), d.reason, bezug, rallyId);
+  diag::button(buttons::sourceName(e.source), buttons::kindName(e.kind), e.side,
+               buttons::actionName(d.action), d.reason, bezug, rallyId);
+  ereignisMerken(buttons::sourceName(e.source), buttons::actionName(d.action),
+                 d.action == buttons::Action::Point ? d.side : e.side, d.reason);
   return {d, undone};
 }
 
-buttons::Event virtuell(char seite, buttons::Gesture g, uint32_t ms = 0) {
-  return {seite, g, buttons::Source::Virtual, ms};
+// The handler wired::tick() calls. Nobody reads an answer from a wire, so the
+// decision only goes to the log and the event.
+void drahtTaste(const buttons::Event &e) { taste(e); }
+
+// The correction card on the page: a referee's tools, not a player's buttons.
+// It gives either half a point and takes back as far as the history goes, with
+// no window — that is what it is for when the buttons could not put it right.
+// Logged as a button event of its own source, so the log keeps the two apart.
+TastenErgebnis korrektur(buttons::Action was, char seite, const String &marke = "",
+                         const String &kommentar = "") {
+  const bool linked = reporter::linked(mock::on());
+  buttons::Decision d{was, ' ', ""};
+  const char *undone = "";
+  uint32_t bezug = 0;
+  const char *kind = "point";
+
+  if (was == buttons::Action::Point) {
+    if (seite != 'A' && seite != 'B') d = {buttons::Action::Refused, ' ', "no_side"};
+    else if (!vorbei) { handPunkt(seite, "Manuell vergeben.", "manual", marke, kommentar);
+                        d.side = seite; bezug = pointId; }
+    else if (linked) d = {buttons::Action::Refused, ' ', "next_game_on_zaehlwerk"};
+    else { neuesSpiel(); d.action = buttons::Action::StartGame; }
+  } else if (was == buttons::Action::Undo) {
+    kind = "undo";
+    undone = handZurueck(bezug, marke, kommentar);
+  } else {
+    kind = "new_game";
+    if (linked) d = {buttons::Action::Refused, ' ', "next_game_on_zaehlwerk"};
+    else neuesSpiel();
+  }
+
+  diag::button("correction", kind, seite, buttons::actionName(d.action), d.reason, bezug, rallyId);
+  ereignisMerken("correction", buttons::actionName(d.action),
+                 d.action == buttons::Action::Point ? d.side : seite, d.reason);
+  return {d, undone};
 }
 
 
@@ -686,6 +764,10 @@ void zwUebernehmen(const report::State &s) {
   if (vorA == punkteA && vorB == punkteB && vorAufschlag == aufschlag && vorSatz == satzNummer)
     return;
   aufschlagRally = true;
+  // zaehlwerk changed the score: whatever the board last gave is not the last
+  // point any more, so a button has nothing of the board's to take back.
+  undoBereit = false;
+  ereignisMerken("zaehlwerk", "adopted", ' ');
   diag::link("adopted", "", s.matchId.c_str(), 0, 0,
              String(",\"from\":{\"a\":") + vorA + ",\"b\":" + vorB + ",\"serve\":\"" +
                  vorAufschlag + "\",\"set_number\":" + vorSatz + "},\"to\":{\"a\":" + punkteA +
@@ -776,7 +858,25 @@ void handleState() {
   j += ",\"la\":" + String(logSchwelleA) + ",\"lb\":" + String(logSchwelleB);
   j += ",\"cr\":" + String(clearRatioPromille);
   j += ",\"to\":" + String(rallyTimeout);
-  j += ",\"bl\":" + String(tasteLangMs) + ",\"bv\":" + String(tasteSehrLangMs);
+  // How long a button's undo still works, in ms; 0 when there is nothing to
+  // take back. The page counts it down so a player knows before pressing.
+  {
+    const uint32_t alter = millis() - letzterPunktMs;
+    const uint32_t rest = undoBereit && alter <= buttons::UNDO_WINDOW_MS
+                              ? buttons::UNDO_WINDOW_MS - alter : 0;
+    j += ",\"undo_ms\":" + String(rest);
+  }
+  // The last thing that happened to the score, an undo in particular, with its
+  // source and how long ago — millis() means nothing to a phone.
+  if (letztesEreignis.quelle) {
+    const Ereignis &e = letztesEreignis;
+    j += String(",\"ev\":{\"src\":\"") + e.quelle + "\",\"what\":\"" + e.art + "\",\"side\":\"" +
+         (e.seite == 'A' || e.seite == 'B' ? String(e.seite) : String("")) + "\",\"why\":\"" +
+         e.grund + "\",\"ago_ms\":" + String(millis() - e.ms) + ",\"a\":" + String(e.a) +
+         ",\"b\":" + String(e.b) + "}";
+  } else {
+    j += ",\"ev\":null";
+  }
   j += ",\"linked\":" + String(reporter::linked(mock::on()) ? "true" : "false");
   j += ",\"na\":\"" + jsonEscape(nameFuer('A')) + "\"";
   j += ",\"nb\":\"" + jsonEscape(nameFuer('B')) + "\"";
@@ -841,8 +941,7 @@ String parameterJson() {
   j += ",\"rally_timeout_ms\":" + String(rallyTimeout);
   j += ",\"pre_trigger_samples\":" + String((int)diag::PRE_SAMPLES);
   j += ",\"capture_samples\":" + String((int)diag::CAPTURE_SAMPLES);
-  j += ",\"button_long_ms\":" + String(tasteLangMs);
-  j += ",\"button_very_long_ms\":" + String(tasteSehrLangMs);
+  j += ",\"undo_window_ms\":" + String((uint32_t)buttons::UNDO_WINDOW_MS);
   j += "}";
   return j;
 }
@@ -921,6 +1020,7 @@ void setup() {
   // After the reporter: that is where ingest::begin() reads the address and
   // the counter both of them share.
   fob::begin();
+  wired::begin();
 
   server.on("/", []{
     File f = LittleFS.open("/index.html", "r");
@@ -992,29 +1092,26 @@ void setup() {
   });
   server.on("/net", handleNet);
   server.on("/wifi", HTTP_POST, handleWifi);
-  // The page's buttons are virtual buttons (#56): each is a press with a fixed
-  // gesture through the same consumer as a button in the hand, so nothing that
-  // already calls these routes breaks and nothing behind them is different.
+  // The correction card: a referee's tools, past the buttons' rules (korrektur()).
   server.on("/punkt", []{
     const char s = server.arg("s") == "B" ? 'B' : 'A';
-    tasteAntworten(taste(virtuell(s, buttons::Gesture::Short),
-                         server.arg("tag"), server.arg("note")));
+    tasteAntworten(korrektur(buttons::Action::Point, s, server.arg("tag"), server.arg("note")));
   });
   server.on("/zurueck", []{
-    tasteAntworten(taste(virtuell(' ', buttons::Gesture::Long),
-                         server.arg("tag"), server.arg("note")));
+    tasteAntworten(korrektur(buttons::Action::Undo, ' ', server.arg("tag"), server.arg("note")));
   });
   server.on("/neu", []{
-    tasteAntworten(taste(virtuell(' ', buttons::Gesture::VeryLong)));
+    tasteAntworten(korrektur(buttons::Action::NewGame, ' '));
   });
-  // A held virtual button: the page measures how long it was held and the
-  // board decides what that was, with the same thresholds a button would use.
+  // The page's copy of the buttons at the table (#56): a press on half s, k is
+  // "point" for "Punkt für Gegner" or "undo". Through the same consumer as a
+  // wired button, so it obeys the same rules.
   server.on("/taste", []{
     const String s = server.arg("s");
     const char seite = s == "A" ? 'A' : s == "B" ? 'B' : ' ';
-    const uint32_t ms = (uint32_t)server.arg("ms").toInt();
-    tasteAntworten(taste(virtuell(seite, buttons::classify(ms, tastenZeiten()), ms),
-                         server.arg("tag"), server.arg("note")));
+    const buttons::Kind k = server.arg("k") == "undo" ? buttons::Kind::Undo
+                                                      : buttons::Kind::PointForOpponent;
+    tasteAntworten(taste({seite, k, buttons::Source::Virtual}));
   });
   server.on("/cfg", []{
     auto setzen = [](const char *arg, const char *name, const char *key,
@@ -1032,19 +1129,6 @@ void setup() {
     setzen("la", "log_threshold_a",  "log_a", logSchwelleA);
     setzen("lb", "log_threshold_b",  "log_b", logSchwelleB);
     setzen("cr", "clear_ratio",      "ratio", clearRatioPromille);
-    // The two press thresholds only make sense together, so they are checked
-    // as a pair and a pair nobody could press is not stored.
-    if (server.hasArg("bl") || server.hasArg("bv")) {
-      buttons::Timing t = tastenZeiten();
-      if (server.hasArg("bl")) t.longMs = (uint32_t)server.arg("bl").toInt();
-      if (server.hasArg("bv")) t.veryLongMs = (uint32_t)server.arg("bv").toInt();
-      if (!buttons::valid(t)) {
-        server.send(400, "text/plain", "long from 200 ms, very long at least 500 ms after it and at most 10 s\n");
-        return;
-      }
-      setzen("bl", "button_long_ms",      "btn_l", tasteLangMs);
-      setzen("bv", "button_very_long_ms", "btn_v", tasteSehrLangMs);
-    }
     server.send(200, "text/plain", "ok");
   });
 
@@ -1246,7 +1330,7 @@ void simulationTreiben() {
 const uint32_t LOOP_LANGSAM_MS = 50;
 const uint32_t LOOP_BERICHT_MS = 10000;
 const char *const LOOP_SCHRITTE[] = {"web", "net", "sim", "mock", "diag",
-                                     "report", "fob", "ota", "hits"};
+                                     "report", "fob", "ota", "btn", "hits"};
 const int LOOP_N = sizeof(LOOP_SCHRITTE) / sizeof(LOOP_SCHRITTE[0]);
 uint32_t loopMaxUs[LOOP_N] = {0};
 uint32_t loopPassMaxUs = 0, loopPaesse = 0, loopBerichtMs = 0;
@@ -1291,6 +1375,7 @@ void loop() {
   LOOP_SCHRITT(5, reporter::tick(zwUebernehmen, mock::on()));
   LOOP_SCHRITT(6, { fob::setBusy(spielLaeuft()); fob::tick(); });
   LOOP_SCHRITT(7, { ota::handle(); ota::tick(startWarSauber()); });
+  LOOP_SCHRITT(8, wired::tick(drahtTaste));
 
 #if ZW_LOOP_TIMING
   const uint32_t hitsStartUs = micros();
@@ -1313,7 +1398,7 @@ void loop() {
 
 #if ZW_LOOP_TIMING
   const uint32_t hitsUs = micros() - hitsStartUs;
-  if (hitsUs > loopMaxUs[8]) loopMaxUs[8] = hitsUs;
+  if (hitsUs > loopMaxUs[9]) loopMaxUs[9] = hitsUs;
   loopZeitBerichten(micros() - passStartUs);
 #endif
 }

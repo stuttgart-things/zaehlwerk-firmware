@@ -64,6 +64,42 @@
 #define ZW_PIN_LED_RED 26
 #endif
 
+// --- the wired buttons at the table halves --------------------------------
+// Two per player, at the player's own half (lib/buttons says what they do):
+// "Punkt für Gegner" gives the other half a point, "Undo" takes back the last
+// point within ten seconds. Each switch goes to 3V3; the input pulls down, so
+// pressed reads HIGH. -1 leaves a button out.
+//
+// Not GPIO26 for half A: that is the red LED at the reader above. 14 and 27
+// sit next to each other on the devkit, and neither is a strapping pin.
+#ifndef ZW_PIN_BTN_B_POINT
+#define ZW_PIN_BTN_B_POINT 33  // half B, green: a point for A
+#endif
+#ifndef ZW_PIN_BTN_B_UNDO
+#define ZW_PIN_BTN_B_UNDO 32   // half B, yellow
+#endif
+#ifndef ZW_PIN_BTN_A_POINT
+#define ZW_PIN_BTN_A_POINT 14  // half A: a point for B
+#endif
+#ifndef ZW_PIN_BTN_A_UNDO
+#define ZW_PIN_BTN_A_UNDO 27   // half A
+#endif
+
+// Half A's buttons are not wired yet. An unconnected input with a pull-down
+// would only ever read LOW, but a loose wire touching it would give points.
+#ifndef ZW_BTN_A_ENABLED
+#define ZW_BTN_A_ENABLED 0
+#endif
+#ifndef ZW_BTN_B_ENABLED
+#define ZW_BTN_B_ENABLED 1
+#endif
+
+// A press counts once the input has held its new level this long. 30 ms took
+// every press and no bounce in the bench test of the buttons.
+#ifndef ZW_BTN_DEBOUNCE_MS
+#define ZW_BTN_DEBOUNCE_MS 30
+#endif
+
 // How long a fob waits for a press before it is forgotten.
 #ifndef ZW_CHECKIN_WINDOW_MS
 #define ZW_CHECKIN_WINDOW_MS 5000

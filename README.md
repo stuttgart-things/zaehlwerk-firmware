@@ -113,22 +113,36 @@ a cable.
 
 ## Buttons
 
-Every button goes through one path (`lib/buttons`): a press arrives as a half,
-a gesture and where it came from, and the scoring code never learns whether it
-was the board's page, a radio button ([#58](../../issues/58)) or a wire.
+Every player has two buttons at their own half. Every button goes through one
+path (`lib/buttons`): a press arrives as a half, a kind of button and where it
+came from. The scoring code never learns whether it was the board's page, a
+radio button ([#58](../../issues/58)) or a wire.
 
-| Gesture | Does |
+| Button | Does |
 | --- | --- |
-| short | a point for that half; after the game is won, starts the next |
-| long (1 s) | takes back the last point, at once |
-| very long (3 s) | a new game — refused while the board is joined to a match at zaehlwerk, whose next game starts there |
+| **Punkt für Gegner** | a point for the **other** half. Nobody can give themselves one: a point is conceded, as at any table. After the game is won it starts the next one, unless the board is joined to a match at zaehlwerk, whose next game starts there |
+| **Undo** | takes back the last point, whoever got it and whether a piezo or a button gave it. It works only within 10 s of that point (`UNDO_WINDOW_MS`, `-DZW_UNDO_WINDOW_MS=…`), and only once: a second press does nothing |
 
-The card **Taster** on the board's page has a virtual button per half: hold it
-like the real one, and it turns orange at *long* and darker at *very long*. The
-thresholds are under **Einstellungen** and stay over a restart. *Punkt*,
-*Letzten zurück* and *Neues Spiel* further down are the same presses with a
-fixed gesture. Every press is a `button` event in the log
-([schema](docs/event-schema.md)).
+Wired, both go to 3V3 on an input with a pull-down (`include/config.h`):
+
+| Half | Button | GPIO |
+| --- | --- | --- |
+| B | Punkt für Gegner (green) | 33 |
+| B | Undo (yellow) | 32 |
+| A | Punkt für Gegner | 14, off until wired (`ZW_BTN_A_ENABLED`) |
+| A | Undo | 27, off until wired |
+
+Half A's point button is not on GPIO26, because that is the reader's red LED.
+
+The card **Taster** on the board's page has the same two buttons per half, and
+under them the last thing that happened to the score: where it came from, how
+long ago, and how long an undo still works. The card **Korrektur** further down
+is the referee's: *Punkt A/B* for either half, *Letzten zurück* as far back as
+the history goes with no time limit, and *Neues Spiel*.
+
+Every press is a `button` event in the log ([schema](docs/event-schema.md)).
+Every change to the score is also printed on the serial line as `[event]`,
+with its source and the time.
 
 ## Reporting to zaehlwerk-api
 

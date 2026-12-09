@@ -77,7 +77,7 @@ switch between mock and real play, and before an OTA update.
     "deadtime_us": 60000,
     "clear_ratio": 1.8,
     "rally_timeout_ms": 1500,
-    "button_long_ms": 1000, "button_very_long_ms": 3000,
+    "undo_window_ms": 10000,
     "pre_trigger_us": 20000,
     "sample_rate_hz": 20000,
     "profile": "tisch-buero"
@@ -238,7 +238,7 @@ Neither is a label. Labels are the sink's, they point at ids, and they can be
 superseded ([ADR-0005](adr/0005-labels-are-append-only-records.md)). These two
 are what the person at the table said while pressing the button.
 
-`reason` is `last_bounce`, `double_bounce`, `single_bounce`, `manual`, `undo`
+`reason` is `last_bounce`, `double_bounce`, `single_bounce`, `manual`, `conceded`, `undo`
 or `none`. It comes out of the rules as a token rather than being read back out
 of the German hint, which would be guessing. `side` is the table half; `player` is that half resolved
 through the current mapping, and `player_name` the name it carried at that
@@ -249,46 +249,45 @@ the export instead of invalidating the session.
 ## `button` — a button was pressed
 
 Every press, from any button, before anything else is known about it: which
-button, which gesture, and what the board did with it
+button, at which half, and what the board did with it
 ([#56](https://github.com/stuttgart-things/zaehlwerk-firmware/issues/56)).
 
 ```json
-{ "type": "button", "source": "virtual", "gesture": "long", "side": null,
-  "held_ms": 1304, "action": "undo",
+{ "type": "button", "source": "wired", "kind": "undo", "side": "B",
+  "action": "undo",
   "point_id": "8f3a2c11-p24", "rally_id": "8f3a2c11-r14" }
 ```
 
 | Field | |
 | --- | --- |
-| `source` | `virtual` (the board's page), `espnow` (a radio button, [#58](https://github.com/stuttgart-things/zaehlwerk-firmware/issues/58)), `wired` |
-| `gesture` | `short`, `long` or `very_long` — decided by the button, because only the button sees both ends of a press |
-| `side` | `A` or `B`, the half the button belongs to; `null` for the page's *take back* and *new game*, which belong to no half |
-| `held_ms` | as measured; `0` when the button sent only the gesture |
-| `action` | `point`, `undo`, `new_game`, `start_game` (a short press after the game was won) or `refused` |
-| `reason` | only on `refused`: `no_side` (a point without a half) or `next_game_on_zaehlwerk` (see below) |
+| `source` | `wired` (a button at the board), `virtual` (the same buttons on the board's page), `espnow` (a radio button, [#58](https://github.com/stuttgart-things/zaehlwerk-firmware/issues/58)), or `correction` (the page's correction card) |
+| `kind` | `point_for_opponent` or `undo`. The correction card says `point`, `undo` or `new_game` |
+| `side` | `A` or `B`, the half the button sits at. That is the half of the player who pressed, **not** the half that got the point. `null` for the correction card's *take back* and *new game* |
+| `action` | `point`, `undo`, `new_game`, `start_game` (a point button pressed after the game was won) or `refused` |
+| `reason` | only on `refused`: `no_side`, `nothing_to_undo` (the last point was already taken back, or there was none), `undo_window_over` (more than `undo_window_ms` after the point), or `next_game_on_zaehlwerk` (see below) |
 | `point_id` | the point it awarded, or the `undo` point it caused; absent when it did neither |
 
-What a gesture does:
+What a button does:
 
-| Gesture | Does |
+| Button | Does |
 | --- | --- |
-| `short` | a point for that half — or, after the game is won, starts the next one |
-| `long` (1 s) | takes back the last point, at once, also the match point |
-| `very_long` (3 s) | a new game |
+| `point_for_opponent` | a point for the **other** half. Nobody can give themselves one. After the game is won, it starts the next one |
+| `undo` | takes back the last point, whichever half got it and whether a piezo or a button gave it. Only within `undo_window_ms` (10 s) of that point, and only that one: a second press is `nothing_to_undo` |
 
-A new game is one very long press, not both halves held long: pairing two
-long presses would have held every undo back by the pairing window. Both
-thresholds are `params` (`button_long_ms`, `button_very_long_ms`) and are set
-on the board's page.
+A rally that ended without a point does not count as "the last point". Undo
+passes over it to the point before. The correction card's *Letzten zurück* has
+no window and goes back as far as the history does. It is the referee's tool for
+what the buttons could not put right.
 
 **While the board is joined to a match at zaehlwerk-api, no button starts a
 game.** The score is zaehlwerk's then, and zaehlwerk has no door for a table
-to start one — ending the match is the nearest, and that cannot be undone. The
+to start one. Ending the match is the nearest, and that cannot be undone. The
 press is logged as `refused` with `next_game_on_zaehlwerk`, and the page says
 the next game starts there.
 
-The score change itself is still the `point` event that follows, with `reason`
-`manual` or `undo` as before; `button` says who asked for it.
+The score change itself is still the `point` event that follows. Its `reason`
+is `conceded` for a point button, `manual` for the correction card, and `undo`
+for either kind of undo. `button` says who asked for it.
 
 ## `match` — players, ends, sets
 
